@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=WireTable
+GenericName=WireGuard Split Tunneling
+Comment=Per-application, per-folder, and IP split-tunneling for WireGuard on Linux
+Exec=wiretable-gui
+Icon=wiretable
+Terminal=false
+Categories=Network;
+Keywords=wireguard;vpn;split-tunnel;routing;cgroup;firewall;
+StartupNotify=true
+StartupWMClass=WireTable
+X-AppImage-Name=WireTable
+X-AppImage-Version=1.0.0

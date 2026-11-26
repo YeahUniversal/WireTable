@@ -1,0 +1,11 @@
+/target/
+/dist/
+*.AppImage
+*.zsync
+*.deb
+**/*.rs.bk
+*.log
+.DS_Store
+.env
+*.swp
+*.wg.conf

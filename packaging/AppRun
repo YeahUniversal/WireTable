@@ -1,0 +1,26 @@
+#!/bin/sh
+set -e
+
+HERE="$(dirname "$(readlink -f "$0")")"
+export PATH="${HERE}/usr/bin:${PATH}"
+
+INVOKED_AS="$(basename "${ARGV0:-$0}")"
+
+case "$INVOKED_AS" in
+  wiretable)
+    exec "${HERE}/usr/bin/wiretable" "$@"
+    ;;
+  wiretabled)
+    exec "${HERE}/usr/bin/wiretabled" "$@"
+    ;;
+esac
+
+if [ "${1:-}" = "--cli" ]; then
+  shift
+  exec "${HERE}/usr/bin/wiretable" "$@"
+elif [ "${1:-}" = "--daemon" ]; then
+  shift
+  exec "${HERE}/usr/bin/wiretabled" "$@"
+fi
+
+exec "${HERE}/usr/bin/wiretable-gui" "$@"

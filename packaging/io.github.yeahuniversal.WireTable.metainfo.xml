@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.yeahuniversal.WireTable</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>WireTable</name>
+  <summary>Per-app, per-folder, and IP split-tunneling for WireGuard on Linux</summary>
+  <description>
+    <p>
+      WireTable is a fast, provider-agnostic Linux WireGuard split-tunneling suite with both a native desktop GUI and an ergonomic CLI.
+    </p>
+    <p>
+      Route or bypass individual desktop applications, entire directory trees (including Steam/Proton games and subprocesses), or custom IP/CIDR blocks using Linux cgroup v2, nftables, and policy routing.
+    </p>
+  </description>
+  <launchable type="desktop-id">wiretable.desktop</launchable>
+  <url type="homepage">https://github.com/YeahUniversal/WireTable</url>
+  <url type="bugtracker">https://github.com/YeahUniversal/WireTable/issues</url>
+  <developer id="io.github.yeahuniversal">
+    <name>YeahUniversal</name>
+  </developer>
+  <provides>
+    <binary>wiretable-gui</binary>
+    <binary>wiretable</binary>
+    <binary>wiretabled</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.0.0" date="2026-11-26">
+      <description>
+        <p>Initial public v1.0.0 release of WireTable for Linux.</p>
+      </description>
+    </release>
+  </releases>
+</component>

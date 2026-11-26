@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>WireTable</vendor>
+  <vendor_url>https://github.com/YeahUniversal/WireTable</vendor_url>
+  <icon_name>wiretable</icon_name>
+
+  <action id="io.github.yeahuniversal.wiretable.daemon">
+    <description>Start or manage the WireTable WireGuard split-tunneling daemon</description>
+    <message>Authentication is required to start or configure the WireTable split-tunneling root daemon</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/wiretabled</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">false</annotate>
+  </action>
+</policyconfig>

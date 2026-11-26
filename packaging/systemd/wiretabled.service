@@ -1,0 +1,14 @@
+[Unit]
+Description=WireTable WireGuard Split-Tunneling Root Daemon
+Documentation=https://github.com/YeahUniversal/WireTable
+After=network.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/wiretabled
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

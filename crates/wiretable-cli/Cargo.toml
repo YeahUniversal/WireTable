@@ -1,0 +1,17 @@
+[package]
+name = "wiretable-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "wiretable"
+path = "src/main.rs"
+
+[dependencies]
+wiretable-core = { path = "../wiretable-core" }
+wiretable-ipc = { path = "../wiretable-ipc" }
+anyhow.workspace = true
+tokio.workspace = true
+clap.workspace = true
+colored = "2.2"

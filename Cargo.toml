@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/wiretable-core",
+    "crates/wiretable-ipc",
+    "crates/wiretable-daemon",
+    "crates/wiretable-cli",
+    "crates/wiretable-gui",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+authors = ["YeahUniversal <olegopana@gmail.com>"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/YeahUniversal/WireTable"
+homepage = "https://github.com/YeahUniversal/WireTable"
+description = "WireGuard per-application, per-folder, and IP split-tunneling engine, CLI, and desktop GUI for Linux"
+
+[workspace.dependencies]
+anyhow = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.43", features = ["full"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4.5", features = ["derive", "cargo"] }
+toml = "0.8"
+eframe = { version = "0.31", default-features = false, features = ["default", "glow", "wayland", "x11"] }
+egui = "0.31"
+rfd = "0.15"
+
+# Internal workspace crates
+wiretable-core = { path = "crates/wiretable-core" }
+wiretable-ipc = { path = "crates/wiretable-ipc" }
