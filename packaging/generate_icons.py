@@ -1,98 +1,183 @@
 #!/usr/bin/env python3
-"""Generates crisp anti-aliased RGBA PNG icons for WireTable using only the Python standard library."""
+"""Generates or stages crisp RGBA PNG & SVG icons for WireTable.
 
-import math
+Usage:
+  # Stage prebuilt icons into <out_dir> (used by scripts/package.sh; stdlib-only for CI):
+  python3 packaging/generate_icons.py <out_dir>
+
+  # Regenerate canonical packaging/wiretable-logo.png, packaging/icons/*.png,
+  # and packaging/wiretable.svg from a source logo image (requires Pillow):
+  python3 packaging/generate_icons.py --source /path/to/WireTable.png --regenerate
+"""
+
+import argparse
+import base64
 import os
-import struct
+import shutil
 import sys
-import zlib
+from collections import deque
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+ICONS_DIR = os.path.join(SCRIPT_DIR, "icons")
+MASTER_LOGO = os.path.join(SCRIPT_DIR, "wiretable-logo.png")
+SVG_PATH = os.path.join(SCRIPT_DIR, "wiretable.svg")
+SIZES = (64, 128, 256, 512)
 
 
-def clamp(v: float, lo: float, hi: float) -> float:
-    return lo if v < lo else (hi if v > hi else v)
+def extract_transparent_logo(source_path: str):
+    """Remove exterior pure-black background while preserving internal dark details (e.g. eye)."""
+    from PIL import Image
+
+    src = Image.open(source_path).convert("RGBA")
+    w, h = src.size
+    px = src.load()
+
+    # If the source already has meaningful transparency, skip background flood-fill
+    alpha_extrema = src.getchannel("A").getextrema()
+    if alpha_extrema[0] == 255:
+        visited = [[False] * w for _ in range(h)]
+        bg_mask = [[False] * w for _ in range(h)]
+
+        def is_dark(r: int, g: int, b: int) -> bool:
+            return max(r, g, b) <= 18
+
+        for y in range(h):
+            for x in range(w):
+                if not visited[y][x] and is_dark(*px[x, y][:3]):
+                    comp = []
+                    touches_border = False
+                    q = deque([(x, y)])
+                    visited[y][x] = True
+                    while q:
+                        cx, cy = q.popleft()
+                        comp.append((cx, cy))
+                        if cx == 0 or cy == 0 or cx == w - 1 or cy == h - 1:
+                            touches_border = True
+                        for nx, ny in ((cx + 1, cy), (cx - 1, cy), (cx, cy + 1), (cx, cy - 1)):
+                            if (
+                                0 <= nx < w
+                                and 0 <= ny < h
+                                and not visited[ny][nx]
+                                and is_dark(*px[nx, ny][:3])
+                            ):
+                                visited[ny][nx] = True
+                                q.append((nx, ny))
+                    if touches_border or len(comp) > 1800:
+                        for cx, cy in comp:
+                            bg_mask[cy][cx] = True
+
+        for y in range(h):
+            for x in range(w):
+                if bg_mask[y][x]:
+                    px[x, y] = (0, 0, 0, 0)
+
+    bbox = src.getbbox()
+    if bbox:
+        cropped = src.crop(bbox)
+    else:
+        cropped = src
+
+    cw, ch = cropped.size
+    side = int(max(cw, ch) * 1.12)
+    logo_sq = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    logo_sq.paste(cropped, ((side - cw) // 2, (side - ch) // 2), cropped)
+    return logo_sq
 
 
-def render_icon_rgba(size: int) -> bytes:
-    scale = size / 64.0
-    rows = []
-    for y in range(size):
-        row = bytearray([0])  # PNG filter type 0 (None)
-        fy = (y + 0.5) / scale
-        for x in range(size):
-            fx = (x + 0.5) / scale
+def render_app_icon(logo_sq, size: int):
+    """Render WireTable obsidian rounded-square desktop/AppImage icon at `size`x`size`."""
+    from PIL import Image, ImageDraw
 
-            dx = abs(fx - 32.0) - 16.0
-            dy = abs(fy - 32.0) - 16.0
-            dist = math.hypot(max(dx, 0.0), max(dy, 0.0)) + min(max(dx, dy), 0.0) - 14.0
+    s2 = size * 2
+    img = Image.new("RGBA", (s2, s2), (0, 0, 0, 0))
 
-            if dist > 0.7:
-                row.extend((0, 0, 0, 0))
-                continue
+    bg = Image.new("RGBA", (s2, s2), (0, 0, 0, 255))
+    bpx = bg.load()
+    for y in range(s2):
+        t = y / max(s2 - 1, 1)
+        r = int(10 + t * 9)
+        g = int(14 + t * 12)
+        b = int(23 + t * 20)
+        for x in range(s2):
+            bpx[x, y] = (r, g, b, 255)
 
-            alpha = int(clamp((0.7 - dist) * scale, 0.0, 1.0) * 255.0)
-            grad = clamp((fx + fy) / 128.0, 0.0, 1.0)
-            r = 13.0 + grad * 12.0
-            g = 22.0 + grad * 28.0
-            b = 38.0 + grad * 46.0
-
-            if dist > -2.0:
-                r, g, b = 14.0, 165.0, 233.0
-
-            nx = (fx - 32.0) / 22.0
-            ny = (fy - 32.0) / 22.0
-
-            in_bolt_top = (
-                -0.78 <= ny <= 0.08
-                and nx >= (-0.52 - (ny + 0.08) * 0.55)
-                and nx <= (0.28 - (ny + 0.78) * 0.42)
-            )
-            in_bolt_bot = (
-                -0.08 <= ny <= 0.78
-                and nx >= (-0.28 + (0.78 - ny) * 0.42 - 0.35)
-                and nx <= (0.52 - (ny + 0.08) * 0.55)
-            )
-
-            if in_bolt_top or in_bolt_bot:
-                r = 56.0 + (1.0 - grad) * 180.0
-                g = 195.0 + (1.0 - grad) * 55.0
-                b = 250.0
-
-            row.extend(
-                (
-                    int(clamp(r, 0.0, 255.0)),
-                    int(clamp(g, 0.0, 255.0)),
-                    int(clamp(b, 0.0, 255.0)),
-                    alpha,
-                )
-            )
-        rows.append(bytes(row))
-    return b"".join(rows)
-
-
-def png_chunk(chunk_type: bytes, data: bytes) -> bytes:
-    crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
-    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
-
-
-def write_png(path: str, size: int) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    raw = render_icon_rgba(size)
-    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
-    idat = zlib.compress(raw, level=9)
-    png = (
-        b"\x89PNG\r\n\x1a\n"
-        + png_chunk(b"IHDR", ihdr)
-        + png_chunk(b"IDAT", idat)
-        + png_chunk(b"IEND", b"")
+    pad = int(s2 * 0.04)
+    radius = int(s2 * 0.22)
+    mask = Image.new("L", (s2, s2), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        [pad, pad, s2 - 1 - pad, s2 - 1 - pad], radius=radius, fill=255
     )
-    with open(path, "wb") as f:
-        f.write(png)
+    img.paste(bg, (0, 0), mask)
+
+    border_layer = Image.new("RGBA", (s2, s2), (0, 0, 0, 0))
+    ImageDraw.Draw(border_layer).rounded_rectangle(
+        [pad + 2, pad + 2, s2 - 3 - pad, s2 - 3 - pad],
+        radius=max(1, radius - 2),
+        outline=(56, 72, 108, 160),
+        width=max(2, s2 // 128),
+    )
+    img = Image.alpha_composite(img, border_layer)
+
+    inner_size = int(s2 * 0.80)
+    dragon = logo_sq.resize((inner_size, inner_size), Image.Resampling.LANCZOS)
+    offset = (s2 - inner_size) // 2
+    img.paste(dragon, (offset, offset), dragon)
+
+    return img.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def regenerate_assets(source_path: str) -> None:
+    from PIL import Image
+
+    os.makedirs(ICONS_DIR, exist_ok=True)
+    logo_sq = extract_transparent_logo(source_path)
+
+    logo_sq.resize((512, 512), Image.Resampling.LANCZOS).save(MASTER_LOGO, optimize=True)
+    logo_sq.resize((128, 128), Image.Resampling.LANCZOS).save(
+        os.path.join(ICONS_DIR, "wiretable-logo-128.png"), optimize=True
+    )
+
+    for sz in SIZES:
+        out_path = os.path.join(ICONS_DIR, f"wiretable-{sz}.png")
+        render_app_icon(logo_sq, sz).save(out_path, optimize=True)
+
+    # Update scalable SVG wrapper embedding the 512x512 crisp icon
+    with open(os.path.join(ICONS_DIR, "wiretable-512.png"), "rb") as f:
+        b64 = base64.b64encode(f.read()).decode("ascii")
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">\n'
+        f'  <image width="512" height="512" href="data:image/png;base64,{b64}"/>\n'
+        "</svg>\n"
+    )
+    with open(SVG_PATH, "w", encoding="utf-8") as f:
+        f.write(svg)
+
+
+def stage_icons(out_dir: str) -> None:
+    os.makedirs(out_dir, exist_ok=True)
+    for sz in SIZES:
+        src = os.path.join(ICONS_DIR, f"wiretable-{sz}.png")
+        dst = os.path.join(out_dir, f"wiretable-{sz}.png")
+        if not os.path.isfile(src):
+            raise FileNotFoundError(
+                f"Missing prebuilt icon {src}. Run with --regenerate to build icons."
+            )
+        shutil.copy2(src, dst)
 
 
 def main() -> None:
-    out_dir = sys.argv[1] if len(sys.argv) > 1 else "."
-    for sz in (64, 128, 256):
-        write_png(os.path.join(out_dir, f"wiretable-{sz}.png"), sz)
+    parser = argparse.ArgumentParser(description="Generate or stage WireTable icons.")
+    parser.add_argument("out_dir", nargs="?", default=None, help="Output directory to stage icons into.")
+    parser.add_argument("--source", default=MASTER_LOGO, help="Source logo image path for regeneration.")
+    parser.add_argument("--regenerate", action="store_true", help="Regenerate committed icons from source.")
+    args = parser.parse_args()
+
+    if args.regenerate:
+        regenerate_assets(args.source)
+        print(f"Regenerated icons in {ICONS_DIR} and {SVG_PATH}")
+
+    if args.out_dir:
+        stage_icons(args.out_dir)
 
 
 if __name__ == "__main__":

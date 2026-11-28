@@ -443,72 +443,27 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: Icon, color: Color3
     }
 }
 
-/// Generates a crisp 64x64 procedural WireTable application window icon (obsidian rounded tile + glowing sky-blue lightning shield).
+const APP_WINDOW_ICON_PNG: &[u8] = include_bytes!("../../../packaging/icons/wiretable-128.png");
+const BRAND_LOGO_PNG: &[u8] = include_bytes!("../../../packaging/icons/wiretable-logo-128.png");
+
+/// Returns the embedded 128x128 WireTable application window icon.
 pub fn app_window_icon() -> egui::IconData {
-    let size: usize = 64;
-    let mut rgba = vec![0u8; size * size * 4];
+    eframe::icon_data::from_png_bytes(APP_WINDOW_ICON_PNG)
+        .expect("embedded WireTable window icon PNG must be valid")
+}
 
-    for y in 0..size {
-        for x in 0..size {
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-            let idx = (y * size + x) * 4;
-
-            // Signed distance to rounded square [2..62] with radius 14
-            let dx = (fx - 32.0).abs() - 16.0;
-            let dy = (fy - 32.0).abs() - 16.0;
-            let dist = (dx.max(0.0).hypot(dy.max(0.0))) + dx.max(dy).min(0.0) - 14.0;
-
-            if dist > 0.7 {
-                continue;
-            }
-
-            let alpha = ((0.7 - dist).clamp(0.0, 1.0) * 255.0) as u8;
-
-            // Background gradient: deep slate to sky tint
-            let grad = ((fx + fy) / (2.0 * size as f32)).clamp(0.0, 1.0);
-            let mut r = 13.0 + grad * 12.0;
-            let mut g = 22.0 + grad * 28.0;
-            let mut b = 38.0 + grad * 46.0;
-
-            // Subtle outer rim glow
-            if dist > -2.2 {
-                r = 14.0;
-                g = 165.0;
-                b = 233.0;
-            }
-
-            // Lightning bolt / split chevron shape in the center
-            let nx = (fx - 32.0) / 22.0;
-            let ny = (fy - 32.0) / 22.0;
-
-            let in_bolt_top = ny >= -0.78
-                && ny <= 0.08
-                && nx >= (-0.52 - (ny + 0.08) * 0.55)
-                && nx <= (0.28 - (ny + 0.78) * 0.42);
-            let in_bolt_bot = ny >= -0.08
-                && ny <= 0.78
-                && nx >= (-0.28 + (0.78 - ny) * 0.42 - 0.35)
-                && nx <= (0.52 - (ny + 0.08) * 0.55);
-
-            if in_bolt_top || in_bolt_bot {
-                r = 56.0 + (1.0 - grad) * 180.0;
-                g = 195.0 + (1.0 - grad) * 55.0;
-                b = 250.0;
-            }
-
-            rgba[idx] = r.clamp(0.0, 255.0) as u8;
-            rgba[idx + 1] = g.clamp(0.0, 255.0) as u8;
-            rgba[idx + 2] = b.clamp(0.0, 255.0) as u8;
-            rgba[idx + 3] = alpha;
-        }
-    }
-
-    egui::IconData {
-        rgba,
-        width: size as u32,
-        height: size as u32,
-    }
+/// Loads the transparent WireTable branding logo into an egui texture for in-app display.
+pub fn load_brand_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let icon_data = eframe::icon_data::from_png_bytes(BRAND_LOGO_PNG).ok()?;
+    let color_image = egui::ColorImage::from_rgba_unmultiplied(
+        [icon_data.width as usize, icon_data.height as usize],
+        &icon_data.rgba,
+    );
+    Some(ctx.load_texture(
+        "wiretable_brand_logo",
+        color_image,
+        egui::TextureOptions::LINEAR,
+    ))
 }
 
 #[cfg(test)]
@@ -518,11 +473,11 @@ mod tests {
     #[test]
     fn test_app_window_icon_valid() {
         let data = app_window_icon();
-        assert_eq!(data.width, 64);
-        assert_eq!(data.height, 64);
-        assert_eq!(data.rgba.len(), 64 * 64 * 4);
+        assert_eq!(data.width, 128);
+        assert_eq!(data.height, 128);
+        assert_eq!(data.rgba.len(), 128 * 128 * 4);
         // Center pixel should be non-transparent
-        let center_alpha = data.rgba[(32 * 64 + 32) * 4 + 3];
+        let center_alpha = data.rgba[(64 * 128 + 64) * 4 + 3];
         assert_eq!(center_alpha, 255);
     }
 

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="packaging/wiretable-logo.png" alt="WireTable Logo" width="128" />
+</p>
+
 # WireTable
 
 **WireGuard per-application, per-folder, and IP split-tunneling for Linux.**

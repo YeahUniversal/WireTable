@@ -1,12 +1,12 @@
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
+use eframe::egui::{self, Color32, Margin, RichText, Stroke, Vec2};
 
 use crate::app::WireTableApp;
-use crate::icons::{icon, Icon};
+use crate::icons::Icon;
 use crate::theme::{
-    icon_text_button, render_nav_tab, render_status_pill, square_icon_button, ACCENT_PRIMARY,
-    BG_BUTTON_SEC, BG_BUTTON_SEC_HOVER, BG_HEADER, BORDER_SUBTLE, STATUS_CONNECTED,
-    STATUS_CONNECTED_BG, STATUS_CONNECTED_HOVER, STATUS_DISCONNECTED, STATUS_DISCONNECTED_BG,
-    STATUS_DISCONNECTED_HOVER, TEXT_SECONDARY,
+    icon_text_button, render_nav_tab, render_status_pill, square_icon_button, BG_BUTTON_SEC,
+    BG_BUTTON_SEC_HOVER, BG_HEADER, BORDER_SUBTLE, STATUS_CONNECTED, STATUS_CONNECTED_BG,
+    STATUS_CONNECTED_HOVER, STATUS_DISCONNECTED, STATUS_DISCONNECTED_BG, STATUS_DISCONNECTED_HOVER,
+    TEXT_SECONDARY,
 };
 use crate::types::{GuiCommand, Tab};
 
@@ -48,16 +48,13 @@ impl WireTableApp {
                     ui,
                     HEADER_H,
                     |ui| {
-                        // 1. Left: Brand Shield Emblem & Name
-                        let brand_icon_frame = egui::Frame::new()
-                            .fill(Color32::from_rgb(12, 42, 66))
-                            .stroke(Stroke::new(1.0, ACCENT_PRIMARY))
-                            .corner_radius(CornerRadius::same(7))
-                            .inner_margin(Margin::same(5));
-
-                        brand_icon_frame.show(ui, |ui| {
-                            icon(ui, Icon::Zap, 14.0, ACCENT_PRIMARY);
-                        });
+                        // 1. Left: Brand Logo & Name
+                        if let Some(logo) = &self.brand_logo_texture {
+                            ui.add(
+                                egui::Image::new((logo.id(), Vec2::splat(28.0)))
+                                    .fit_to_exact_size(Vec2::splat(28.0)),
+                            );
+                        }
 
                         ui.label(
                             RichText::new("WireTable")

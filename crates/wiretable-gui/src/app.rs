@@ -82,6 +82,9 @@ pub struct WireTableApp {
     pub(crate) last_traffic_sample: Option<(Instant, u64, u64)>,
     pub(crate) traffic_history: VecDeque<TrafficSample>,
 
+    // Branding logo texture
+    pub(crate) brand_logo_texture: Option<egui::TextureHandle>,
+
     // Channels
     pub(crate) cmd_tx: UnboundedSender<GuiCommand>,
     pub(crate) event_tx: Sender<GuiEvent>,
@@ -323,6 +326,7 @@ impl WireTableApp {
 
         let desktop_apps = scan_desktop_apps();
         let install_format = crate::updater::InstallFormat::detect();
+        let brand_logo_texture = crate::icons::load_brand_logo_texture(&cc.egui_ctx);
 
         // Non-blocking startup update check against GitHub Releases (2s after launch)
         crate::updater::check_for_updates_async(
@@ -375,6 +379,7 @@ impl WireTableApp {
             connected_since: None,
             last_traffic_sample: None,
             traffic_history: VecDeque::with_capacity(MAX_TRAFFIC_SAMPLES),
+            brand_logo_texture,
             cmd_tx,
             event_tx,
             event_rx,

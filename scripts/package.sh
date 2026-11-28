@@ -78,6 +78,7 @@ mkdir -p \
   "${DEB_ROOT}/usr/share/icons/hicolor/64x64/apps" \
   "${DEB_ROOT}/usr/share/icons/hicolor/128x128/apps" \
   "${DEB_ROOT}/usr/share/icons/hicolor/256x256/apps" \
+  "${DEB_ROOT}/usr/share/icons/hicolor/512x512/apps" \
   "${DEB_ROOT}/usr/share/icons/hicolor/scalable/apps"
 find "$DEB_ROOT" -type d -exec chmod 0755 {} +
 
@@ -93,6 +94,7 @@ install -Dm644 packaging/systemd/wiretabled.service                   "${DEB_ROO
 install -Dm644 "${ICONS_OUT}/wiretable-64.png"  "${DEB_ROOT}/usr/share/icons/hicolor/64x64/apps/wiretable.png"
 install -Dm644 "${ICONS_OUT}/wiretable-128.png" "${DEB_ROOT}/usr/share/icons/hicolor/128x128/apps/wiretable.png"
 install -Dm644 "${ICONS_OUT}/wiretable-256.png" "${DEB_ROOT}/usr/share/icons/hicolor/256x256/apps/wiretable.png"
+install -Dm644 "${ICONS_OUT}/wiretable-512.png" "${DEB_ROOT}/usr/share/icons/hicolor/512x512/apps/wiretable.png"
 install -Dm644 packaging/wiretable.svg          "${DEB_ROOT}/usr/share/icons/hicolor/scalable/apps/wiretable.svg"
 
 INSTALLED_SIZE_KB="$(du -sk "${DEB_ROOT}/usr" "${DEB_ROOT}/lib" | awk '{s+=$1} END {print s}')"
@@ -181,6 +183,7 @@ mkdir -p \
   "${APPDIR}/usr/share/applications" \
   "${APPDIR}/usr/share/metainfo" \
   "${APPDIR}/usr/share/icons/hicolor/256x256/apps" \
+  "${APPDIR}/usr/share/icons/hicolor/512x512/apps" \
   "${APPDIR}/usr/share/icons/hicolor/scalable/apps"
 find "$APPDIR" -type d -exec chmod 0755 {} +
 
@@ -194,6 +197,7 @@ install -Dm644 "$DESKTOP_RENDERED"          "${APPDIR}/usr/share/applications/wi
 install -Dm644 "${ICONS_OUT}/wiretable-256.png" "${APPDIR}/wiretable.png"
 install -Dm644 "${ICONS_OUT}/wiretable-256.png" "${APPDIR}/.DirIcon"
 install -Dm644 "${ICONS_OUT}/wiretable-256.png" "${APPDIR}/usr/share/icons/hicolor/256x256/apps/wiretable.png"
+install -Dm644 "${ICONS_OUT}/wiretable-512.png" "${APPDIR}/usr/share/icons/hicolor/512x512/apps/wiretable.png"
 install -Dm644 packaging/wiretable.svg          "${APPDIR}/usr/share/icons/hicolor/scalable/apps/wiretable.svg"
 install -Dm644 packaging/io.github.yeahuniversal.WireTable.metainfo.xml \
   "${APPDIR}/usr/share/metainfo/io.github.yeahuniversal.WireTable.metainfo.xml"
