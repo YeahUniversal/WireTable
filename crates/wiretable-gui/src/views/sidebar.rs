@@ -100,8 +100,12 @@ impl WireTableApp {
         egui::SidePanel::left("profiles_sidebar")
             .frame(frame)
             .resizable(false)
+            .show_separator_line(false)
             .exact_width(190.0)
             .show(ctx, |ui| {
+                let inner_w = ui.available_width();
+                ui.set_max_width(inner_w);
+
                 // 1. Primary Action: Import WireGuard Config Button
                 let import_btn = icon_text_button(
                     ui,
@@ -112,7 +116,7 @@ impl WireTableApp {
                     ACCENT_PRIMARY_HOVER,
                     Color32::WHITE,
                     None,
-                    Vec2::new(ui.available_width(), 30.0),
+                    Vec2::new(inner_w, 30.0),
                     true,
                 );
 
@@ -166,12 +170,14 @@ impl WireTableApp {
                         let clear_w = if self.sidebar_search.is_empty() {
                             0.0
                         } else {
-                            22.0
+                            18.0 + ui.spacing().item_spacing.x
                         };
-                        let w = (ui.available_width() - clear_w).max(60.0);
+                        let text_margin = Margin::symmetric(5, 2);
+                        let w = (ui.available_width() - clear_w - text_margin.sum().x).max(40.0);
                         ui.add(
                             egui::TextEdit::singleline(&mut self.sidebar_search)
                                 .hint_text(hint("Filter..."))
+                                .margin(text_margin)
                                 .desired_width(w),
                         );
                         if !self.sidebar_search.is_empty()
@@ -202,6 +208,7 @@ impl WireTableApp {
                 // 3. Profiles List
                 egui::ScrollArea::vertical()
                     .id_salt("sidebar_profiles_scroll")
+                    .max_width(inner_w)
                     .max_height(list_max_height)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -284,9 +291,9 @@ impl WireTableApp {
                                 })
                                 .begin(ui);
 
-                            prepared.content_ui.set_width(
-                                (ui.available_width() - 16.0).max(90.0),
-                            );
+                            let card_inner_w = (inner_w - 16.0).max(90.0);
+                            prepared.content_ui.set_width(card_inner_w);
+                            prepared.content_ui.set_max_width(card_inner_w);
 
                             let is_renaming = self
                                 .profile_to_rename
@@ -305,7 +312,7 @@ impl WireTableApp {
                                     }
                                     if is_renaming {
                                         if let Some((_, buf)) = &mut self.profile_to_rename {
-                                            let edit_w = (ui.available_width() - 4.0).max(50.0);
+                                            let edit_w = (ui.available_width() - 8.0).max(40.0);
                                             let resp = ui.add(
                                                 egui::TextEdit::singleline(buf)
                                                     .id_salt(("sidebar_rename_input", &p.id))
@@ -386,6 +393,9 @@ impl WireTableApp {
                             }
 
                             let mode_label = match p.mode {
+                                TunnelMode::Exclusive if p.rules.is_empty() => {
+                                    "Whitelist (0 rules — Full System VPN)".to_string()
+                                }
                                 TunnelMode::Exclusive => format!(
                                     "Whitelist ({} {})",
                                     rule_count,
@@ -397,8 +407,6 @@ impl WireTableApp {
                                     if rule_count == 1 { "rule" } else { "rules" }
                                 ),
                             };
-                            let empty_whitelist =
-                                p.mode == TunnelMode::Exclusive && p.rules.is_empty();
 
                             if !is_renaming {
                                 let card_id = ui.make_persistent_id(("profile_card", &p.id));
@@ -447,7 +455,7 @@ impl WireTableApp {
                                         "Connect",
                                         STATUS_CONNECTED,
                                         STATUS_CONNECTED_BG,
-                                        can_act && !empty_whitelist,
+                                        can_act,
                                     )
                                     .clicked()
                                     {
@@ -518,10 +526,7 @@ impl WireTableApp {
                                     if !is_selected_in_ui {
                                         self.selected_profile_id = Some(p.id.clone());
                                     }
-                                    if self.daemon_online
-                                        && !is_active_connection
-                                        && !empty_whitelist
-                                    {
+                                    if self.daemon_online && !is_active_connection {
                                         self.request_connect(Some(p.id.clone()));
                                     }
                                 } else if card_interact.clicked() && !is_selected_in_ui {
@@ -549,6 +554,7 @@ impl WireTableApp {
 
                 // 4. Subtle Footer
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    ui.set_max_width(inner_w);
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))

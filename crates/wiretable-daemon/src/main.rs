@@ -116,9 +116,21 @@ struct DaemonState {
     is_connected: bool,
     routing: Option<RoutingManager>,
     active_profile_id: Option<String>,
+    active_effective_mode: Option<TunnelMode>,
     log_buffer: Arc<StdMutex<VecDeque<LogEntry>>>,
     reload_handle: ReloadHandle,
     current_log_level: String,
+}
+
+/// Resolve the effective kernel routing mode for a profile.
+/// In Whitelist (Exclusive) mode with no rules applied, fall back to Full System VPN
+/// (Inclusive mode with an empty bypass list) so all system traffic routes through WireGuard.
+fn effective_tunnel_mode(profile: &wiretable_ipc::ProfileConfig) -> TunnelMode {
+    if profile.mode == TunnelMode::Exclusive && profile.rules.is_empty() {
+        TunnelMode::Inclusive
+    } else {
+        profile.mode
+    }
 }
 
 impl DaemonState {
@@ -129,6 +141,7 @@ impl DaemonState {
             is_connected: false,
             routing: None,
             active_profile_id: None,
+            active_effective_mode: None,
             log_buffer,
             reload_handle,
             current_log_level: "info".to_string(),
@@ -246,12 +259,9 @@ impl DaemonState {
             anyhow::bail!("WireGuard configuration file not found at: {}", conf_path);
         }
 
-        if profile.mode == TunnelMode::Exclusive && profile.rules.is_empty() {
-            anyhow::bail!(
-                "Cannot connect '{}' in Whitelist mode with no rules. Add at least one application, folder, or IP range first.",
-                profile.name
-            );
-        }
+        let full_system_fallback =
+            profile.mode == TunnelMode::Exclusive && profile.rules.is_empty();
+        let effective_mode = effective_tunnel_mode(&profile);
 
         // Always tear down any existing or stale WireTable tunnel state before connecting
         if self.is_connected {
@@ -260,10 +270,17 @@ impl DaemonState {
             self.cleanup_stale_runtime();
         }
 
-        info!(
-            "Connecting profile '{}' in mode '{}' with config: {}",
-            profile.name, profile.mode, conf_path
-        );
+        if full_system_fallback {
+            info!(
+                "Connecting profile '{}' in Full System VPN mode (Whitelist has no rules) with config: {}",
+                profile.name, conf_path
+            );
+        } else {
+            info!(
+                "Connecting profile '{}' in mode '{}' with config: {}",
+                profile.name, profile.mode, conf_path
+            );
+        }
 
         // Use WireTable's dedicated interface name ('wt0') so we never collide with
         // an existing system/default VPN (e.g. wg0) or exceed Linux's 15-char IFNAMSIZ limit.
@@ -305,9 +322,9 @@ impl DaemonState {
             }
         }
 
-        // Initialize and enable isolated policy routing for this profile's mode
+        // Initialize and enable isolated policy routing for this profile's effective mode
         let routing = RoutingManager::new(iface);
-        if let Err(e) = routing.enable(profile.mode) {
+        if let Err(e) = routing.enable(effective_mode) {
             self.cleanup_stale_runtime();
             return Err(e);
         }
@@ -315,8 +332,8 @@ impl DaemonState {
         // Ensure cgroup directories exist before nftables references them
         let _ = ensure_cgroups();
 
-        // Setup isolated nftables/cgroup marking according to mode
-        match profile.mode {
+        // Setup isolated nftables/cgroup marking according to effective mode
+        match effective_mode {
             TunnelMode::Exclusive => {
                 if let Err(e) = setup_cgroup_marking("wiretable", 0x50, iface) {
                     self.cleanup_stale_runtime();
@@ -329,20 +346,90 @@ impl DaemonState {
                     self.cleanup_stale_runtime();
                     return Err(e);
                 }
-                let _ = scan_and_assign_processes(&profile.rules.apps, &profile.rules.folders, &bypass_cgroup_path());
+                if !full_system_fallback {
+                    let _ = scan_and_assign_processes(&profile.rules.apps, &profile.rules.folders, &bypass_cgroup_path());
+                }
             }
         }
 
         self.is_connected = true;
         self.routing = Some(routing);
         self.active_profile_id = Some(profile_id.clone());
+        self.active_effective_mode = Some(effective_mode);
         self.config.active_profile_id = Some(profile_id);
         let _ = self.config.save();
 
-        Ok(format!(
-            "WireTable connected: '{}' ({})",
-            profile.name, profile.mode
-        ))
+        if full_system_fallback {
+            Ok(format!(
+                "WireTable connected: '{}' (Full System VPN — no whitelist rules applied)",
+                profile.name
+            ))
+        } else {
+            Ok(format!(
+                "WireTable connected: '{}' ({})",
+                profile.name, profile.mode
+            ))
+        }
+    }
+
+    /// Re-apply policy routing and nftables marking if the currently connected profile's
+    /// effective mode changed (e.g. Whitelist transitioning between 0 rules and 1+ rules, or mode switch).
+    fn sync_active_routing(&mut self) {
+        if !self.is_connected {
+            return;
+        }
+        let Some(active_id) = self.active_profile_id.clone() else {
+            return;
+        };
+        let Some(profile) = self.config.get_profile(&active_id).cloned() else {
+            return;
+        };
+        let desired_mode = effective_tunnel_mode(&profile);
+        if self.active_effective_mode == Some(desired_mode) {
+            return;
+        }
+
+        let iface = wiretable_core::DEFAULT_INTERFACE;
+        let Some(routing) = &self.routing else {
+            return;
+        };
+
+        info!(
+            "Active profile '{}' effective routing mode changed ({:?} -> {:?}); updating policy routing",
+            profile.name, self.active_effective_mode, desired_mode
+        );
+        if let Err(e) = routing.enable(desired_mode) {
+            warn!("Failed to update active policy routing: {}", e);
+            return;
+        }
+        let _ = ensure_cgroups();
+        match desired_mode {
+            TunnelMode::Exclusive => {
+                if let Err(e) = setup_cgroup_marking("wiretable", 0x50, iface) {
+                    warn!("Failed to update nftables marking for Exclusive mode: {}", e);
+                    return;
+                }
+                let _ = scan_and_assign_processes(
+                    &profile.rules.apps,
+                    &profile.rules.folders,
+                    &tunnel_cgroup_path(),
+                );
+            }
+            TunnelMode::Inclusive => {
+                if let Err(e) = setup_cgroup_marking("wiretable_bypass", 0x60, iface) {
+                    warn!("Failed to update nftables marking for Inclusive mode: {}", e);
+                    return;
+                }
+                if profile.mode == TunnelMode::Inclusive {
+                    let _ = scan_and_assign_processes(
+                        &profile.rules.apps,
+                        &profile.rules.folders,
+                        &bypass_cgroup_path(),
+                    );
+                }
+            }
+        }
+        self.active_effective_mode = Some(desired_mode);
     }
 
     fn disconnect(&mut self) -> Result<String> {
@@ -354,6 +441,7 @@ impl DaemonState {
         self.cleanup_stale_runtime();
 
         self.is_connected = false;
+        self.active_effective_mode = None;
         Ok("WireTable tunnel disconnected".to_string())
     }
 }
@@ -460,7 +548,7 @@ async fn main() -> Result<()> {
                 }
             };
 
-            if is_connected {
+            if is_connected && (!apps.is_empty() || !folders.is_empty()) {
                 match mode {
                     TunnelMode::Exclusive => {
                         let _ = scan_and_assign_processes(&apps, &folders, &tunnel_cgroup_path());
@@ -639,6 +727,7 @@ async fn handle_client(mut stream: UnixStream, state: SharedState) -> Result<()>
 
                     if let Some(name) = updated_info {
                         let _ = guard.config.save();
+                        guard.sync_active_routing();
                         IpcResponse::Ok {
                             message: format!("Profile '{}' mode set to: {}", name, mode),
                         }
@@ -672,6 +761,7 @@ async fn handle_client(mut stream: UnixStream, state: SharedState) -> Result<()>
 
                     if let Some(name) = updated_info {
                         let _ = guard.config.save();
+                        guard.sync_active_routing();
                         IpcResponse::Ok {
                             message: format!("Added application '{}' to profile '{}'", name_or_path, name),
                         }
@@ -701,6 +791,7 @@ async fn handle_client(mut stream: UnixStream, state: SharedState) -> Result<()>
 
                     if let Some(name) = updated_info {
                         let _ = guard.config.save();
+                        guard.sync_active_routing();
                         IpcResponse::Ok {
                             message: format!("Removed application '{}' from profile '{}'", name_or_path, name),
                         }
@@ -731,6 +822,7 @@ async fn handle_client(mut stream: UnixStream, state: SharedState) -> Result<()>
 
                     if let Some(name) = updated_info {
                         let _ = guard.config.save();
+                        guard.sync_active_routing();
                         IpcResponse::Ok {
                             message: format!("Added folder {:?} to profile '{}'", path, name),
                         }
@@ -757,6 +849,7 @@ async fn handle_client(mut stream: UnixStream, state: SharedState) -> Result<()>
 
                     if let Some(name) = updated_info {
                         let _ = guard.config.save();
+                        guard.sync_active_routing();
                         IpcResponse::Ok {
                             message: format!("Removed folder {:?} from profile '{}'", path, name),
                         }
@@ -787,6 +880,7 @@ async fn handle_client(mut stream: UnixStream, state: SharedState) -> Result<()>
 
                     if let Some(name) = updated_info {
                         let _ = guard.config.save();
+                        guard.sync_active_routing();
                         IpcResponse::Ok {
                             message: format!("Added IP route '{}' to profile '{}'", cidr, name),
                         }
@@ -813,6 +907,7 @@ async fn handle_client(mut stream: UnixStream, state: SharedState) -> Result<()>
 
                     if let Some(name) = updated_info {
                         let _ = guard.config.save();
+                        guard.sync_active_routing();
                         IpcResponse::Ok {
                             message: format!("Removed IP route '{}' from profile '{}'", cidr, name),
                         }
@@ -962,6 +1057,7 @@ async fn handle_client(mut stream: UnixStream, state: SharedState) -> Result<()>
                                 }
                             }
                             let _ = guard.config.save();
+                            guard.sync_active_routing();
                             IpcResponse::Ok {
                                 message: "Config saved successfully".to_string(),
                             }

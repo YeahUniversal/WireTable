@@ -187,8 +187,6 @@ impl WireTableApp {
                         hero_delete = true;
                     }
 
-                    let empty_whitelist =
-                        selected_p.mode == TunnelMode::Exclusive && selected_p.rules.is_empty();
                     let can_act = daemon_online && !action_in_flight;
                     if is_selected_connected {
                         let label = if action_in_flight {
@@ -219,8 +217,6 @@ impl WireTableApp {
                         };
                         let disabled_hint = if !daemon_online {
                             "Start the WireTable root daemon to connect"
-                        } else if empty_whitelist {
-                            "Add at least one app, folder, or IP rule in Whitelist mode before connecting"
                         } else {
                             "Connection action in progress"
                         };
@@ -234,7 +230,7 @@ impl WireTableApp {
                             Color32::WHITE,
                             None,
                             Vec2::new(136.0, 36.0),
-                            can_act && !empty_whitelist,
+                            can_act,
                         )
                         .on_disabled_hover_text(disabled_hint);
                         if btn.clicked() {
@@ -252,10 +248,7 @@ impl WireTableApp {
                 self.request_connect(Some(selected_p.id.clone()));
             }
 
-            if !is_selected_connected
-                && selected_p.mode == TunnelMode::Exclusive
-                && selected_p.rules.is_empty()
-            {
+            if selected_p.mode == TunnelMode::Exclusive && selected_p.rules.is_empty() {
                 ui.add_space(8.0);
                 egui::Frame::new()
                     .fill(STATUS_INFO_BG)
@@ -265,13 +258,12 @@ impl WireTableApp {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             icon(ui, Icon::Info, 13.0, ACCENT_PRIMARY_HOVER);
-                            ui.label(
-                                RichText::new(
-                                    "Whitelist mode has no rules yet — add an app, folder, or IP range below before connecting.",
-                                )
-                                .color(TEXT_PRIMARY)
-                                .size(11.5),
-                            );
+                            let msg = if is_selected_connected {
+                                "Active in Full System VPN mode (no whitelist rules applied). Add rules in Routing Rules to split-tunnel specific traffic."
+                            } else {
+                                "No whitelist rules applied — connecting will route all system traffic through WireGuard (Full System VPN)."
+                            };
+                            ui.label(RichText::new(msg).color(TEXT_PRIMARY).size(11.5));
                         });
                     });
             }

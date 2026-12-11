@@ -67,7 +67,7 @@ impl WireTableApp {
                     TunnelMode::Exclusive,
                     Icon::Target,
                     "Whitelist (Exclusive)",
-                    "ONLY selected items route through WireGuard. Requires at least one rule before connecting.",
+                    "ONLY selected items route through WireGuard. With no rules, routes all system traffic (Full System VPN).",
                     ACCENT_CYAN,
                 ),
                 (
@@ -205,7 +205,7 @@ impl WireTableApp {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(
-                                        "Whitelist mode is empty — add at least one application, folder, or IP range below before connecting.",
+                                        "No whitelist rules applied — connecting will run in Full System VPN mode (all traffic via WireGuard). Add an app, folder, or IP range below to enable split tunneling.",
                                     )
                                     .color(TEXT_PRIMARY)
                                     .size(11.5),
