@@ -413,7 +413,7 @@ impl WireTableApp {
                                 let card_interact = ui
                                     .interact(card_resp.rect, card_id, egui::Sense::click())
                                     .on_hover_text(format!(
-                                        "{} • {}\n{}\nClick to select • Double-click to connect • Right-click for menu",
+                                        "{} • {}\n{}\nClick to select • Right-click for menu",
                                         p.name, mode_label, p.config_path
                                     ));
 
@@ -522,13 +522,6 @@ impl WireTableApp {
                                         .send(GuiCommand::DuplicateProfile(p.id.clone()));
                                 } else if ctx_delete {
                                     self.profile_to_delete = Some((p.id.clone(), p.name.clone()));
-                                } else if card_interact.double_clicked() {
-                                    if !is_selected_in_ui {
-                                        self.selected_profile_id = Some(p.id.clone());
-                                    }
-                                    if self.daemon_online && !is_active_connection {
-                                        self.request_connect(Some(p.id.clone()));
-                                    }
                                 } else if card_interact.clicked() && !is_selected_in_ui {
                                     self.selected_profile_id = Some(p.id.clone());
                                     let _ = self
