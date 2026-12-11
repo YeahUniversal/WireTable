@@ -24,6 +24,17 @@ use crate::types::{ConfigSubTab, GuiCommand, GuiEvent, RulesCategory, Tab, Traff
 const TOAST_DURATION: Duration = Duration::from_secs(3);
 const MAX_TRAFFIC_SAMPLES: usize = 40;
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AwgEditorBuffers {
+    pub jc: String,
+    pub jmin: String,
+    pub jmax: String,
+    pub s1: String,
+    pub s2: String,
+    pub s3: String,
+    pub s4: String,
+}
+
 pub struct WireTableApp {
     pub(crate) current_tab: Tab,
     pub(crate) config_sub_tab: ConfigSubTab,
@@ -69,13 +80,16 @@ pub struct WireTableApp {
     pub(crate) editor_mtu_buf: String,
     pub(crate) editor_port_buf: String,
     pub(crate) editor_keepalive_buf: String,
+    pub(crate) editor_awg_bufs: AwgEditorBuffers,
     pub(crate) config_dirty: bool,
     pub(crate) cached_parsed_conf: Option<(String, WireGuardProfile)>,
     pub(crate) show_private_key: bool,
     pub(crate) show_preshared_key: bool,
+    pub(crate) show_header_protection_key: bool,
     pub(crate) profile_to_rename: Option<(String, String)>,
     pub(crate) rename_just_started: bool,
     pub(crate) profile_to_delete: Option<(String, String)>,
+    pub(crate) pending_clipboard_import: bool,
 
     // Live connection telemetry & sparkline
     pub(crate) connected_since: Option<Instant>,
@@ -163,6 +177,9 @@ impl WireTableApp {
                                         GuiCommand::ImportProfile(path, mode) => {
                                             client.import_profile(path, mode).await
                                         }
+                                        GuiCommand::ImportPayload(payload, mode) => {
+                                            client.import_payload(payload, mode).await
+                                        }
                                         GuiCommand::DuplicateProfile(id) => {
                                             client.duplicate_profile(id).await
                                         }
@@ -217,6 +234,9 @@ impl WireTableApp {
                                         GuiCommand::SetLogLevel(lvl) => client.set_log_level(lvl).await,
                                         GuiCommand::SetAutoConnect(enabled) => {
                                             client.set_auto_connect(enabled).await
+                                        }
+                                        GuiCommand::SetTunnelBackend(backend) => {
+                                            client.set_tunnel_backend(backend).await
                                         }
                                         GuiCommand::GetConfigContent(id) => {
                                             match client.get_config_content(id.clone()).await {
@@ -369,13 +389,16 @@ impl WireTableApp {
             editor_mtu_buf: String::new(),
             editor_port_buf: String::new(),
             editor_keepalive_buf: String::new(),
+            editor_awg_bufs: AwgEditorBuffers::default(),
             config_dirty: false,
             cached_parsed_conf: None,
             show_private_key: false,
             show_preshared_key: false,
+            show_header_protection_key: false,
             profile_to_rename: None,
             rename_just_started: false,
             profile_to_delete: None,
+            pending_clipboard_import: false,
             connected_since: None,
             last_traffic_sample: None,
             traffic_history: VecDeque::with_capacity(MAX_TRAFFIC_SAMPLES),
@@ -415,6 +438,36 @@ impl WireTableApp {
         let _ = self.cmd_tx.send(GuiCommand::Disconnect);
     }
 
+    /// Immediately import the latest text content from the system clipboard (raw .conf, vpn://, wireguard://, awg://).
+    pub fn trigger_import_from_clipboard(&mut self, ctx: &egui::Context) {
+        if !self.daemon_online {
+            self.notify(
+                "Start the WireTable root daemon first to import profiles",
+                true,
+            );
+            return;
+        }
+
+        if let Ok(mut cb) = arboard::Clipboard::new() {
+            if let Ok(text) = cb.get_text() {
+                if text.trim().is_empty() {
+                    self.notify("Clipboard is empty", true);
+                } else {
+                    let _ = self.cmd_tx.send(GuiCommand::ImportPayload(
+                        text,
+                        Some(wiretable_ipc::TunnelMode::Exclusive),
+                    ));
+                }
+                return;
+            }
+        }
+
+        // Fallback for compositors (e.g. GNOME Wayland) that restrict background clipboard reads
+        // and deliver clipboard text through the focused window surface via `Event::Paste`.
+        self.pending_clipboard_import = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    }
+
     pub fn sync_editor_buffers_from_fields(&mut self) {
         self.editor_mtu_buf = self
             .editor_fields
@@ -429,8 +482,19 @@ impl WireTableApp {
         self.editor_keepalive_buf = self
             .editor_fields
             .persistent_keepalive
-            .map(|v| v.to_string())
+            .clone()
             .unwrap_or_default();
+
+        let awg = &self.editor_fields.amnezia;
+        self.editor_awg_bufs = AwgEditorBuffers {
+            jc: awg.jc.map(|v| v.to_string()).unwrap_or_default(),
+            jmin: awg.jmin.map(|v| v.to_string()).unwrap_or_default(),
+            jmax: awg.jmax.map(|v| v.to_string()).unwrap_or_default(),
+            s1: awg.s1.map(|v| v.to_string()).unwrap_or_default(),
+            s2: awg.s2.map(|v| v.to_string()).unwrap_or_default(),
+            s3: awg.s3.map(|v| v.to_string()).unwrap_or_default(),
+            s4: awg.s4.map(|v| v.to_string()).unwrap_or_default(),
+        };
     }
 
     pub fn parsed_config_for(&mut self, profile: &ProfileConfig) -> Option<WireGuardProfile> {
@@ -863,6 +927,27 @@ impl WireTableApp {
     }
 
     fn handle_keyboard_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.pending_clipboard_import {
+            let pasted = ctx.input(|i| {
+                i.events.iter().find_map(|ev| match ev {
+                    egui::Event::Paste(text) => Some(text.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(text) = pasted {
+                self.pending_clipboard_import = false;
+                if text.trim().is_empty() {
+                    self.notify("Clipboard is empty", true);
+                } else {
+                    let _ = self.cmd_tx.send(GuiCommand::ImportPayload(
+                        text,
+                        Some(wiretable_ipc::TunnelMode::Exclusive),
+                    ));
+                }
+                return;
+            }
+        }
+
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.profile_to_rename.is_some() {
                 self.profile_to_rename = None;

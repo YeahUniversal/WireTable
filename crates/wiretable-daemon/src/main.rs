@@ -19,6 +19,7 @@ use wiretable_core::config::{parse_wireguard_conf, WireTableConfig};
 use wiretable_core::nftables::{setup_cgroup_marking, teardown_nftables};
 use wiretable_core::process_monitor::scan_and_assign_processes;
 use wiretable_core::routing::RoutingManager;
+use wiretable_core::tunnel::{cleanup_stale_interface, ActiveDriverKind, TunnelRuntime};
 use wiretable_ipc::{
     IpcRequest, IpcResponse, LogEntry, TunnelMode, TunnelStatus, DEFAULT_SOCKET_PATH,
     FALLBACK_SOCKET_PATH,
@@ -115,6 +116,7 @@ struct DaemonState {
     config: WireTableConfig,
     is_connected: bool,
     routing: Option<RoutingManager>,
+    tunnel_runtime: Option<TunnelRuntime>,
     active_profile_id: Option<String>,
     active_effective_mode: Option<TunnelMode>,
     log_buffer: Arc<StdMutex<VecDeque<LogEntry>>>,
@@ -140,6 +142,7 @@ impl DaemonState {
             config,
             is_connected: false,
             routing: None,
+            tunnel_runtime: None,
             active_profile_id: None,
             active_effective_mode: None,
             log_buffer,
@@ -172,10 +175,22 @@ impl DaemonState {
             auto_connect: self.config.auto_connect,
             log_level: self.current_log_level.clone(),
             daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+            tunnel_backend: self.config.tunnel_backend,
+            active_driver: self
+                .tunnel_runtime
+                .as_ref()
+                .map(|rt| rt.driver_kind().label().to_string()),
             ..Default::default()
         };
 
-        if let Some(routing) = &self.routing {
+        if let Some(rt) = &self.tunnel_runtime {
+            if let Ok((rx, tx, endpoint, last_handshake)) = rt.query_stats() {
+                status.rx_bytes = rx;
+                status.tx_bytes = tx;
+                status.endpoint = endpoint;
+                status.last_handshake = last_handshake;
+            }
+        } else if let Some(routing) = &self.routing {
             if let Ok((rx, tx, endpoint, last_handshake)) = routing.query_wg_stats() {
                 status.rx_bytes = rx;
                 status.tx_bytes = tx;
@@ -198,42 +213,32 @@ impl DaemonState {
 
     /// Remove any leftover WireTable runtime interface, rules, or nftables state
     /// without affecting any other VPNs on the system.
-    fn cleanup_stale_runtime(&self) {
+    fn cleanup_stale_runtime(&mut self) {
         let iface = wiretable_core::DEFAULT_INTERFACE;
-        let runtime_conf = format!("/run/wiretable/{}.conf", iface);
 
         let _ = RoutingManager::new(iface).disable();
         let _ = teardown_nftables();
         let _ = evacuate_cgroup(&tunnel_cgroup_path());
         let _ = evacuate_cgroup(&bypass_cgroup_path());
 
-        if Path::new(&runtime_conf).exists() {
-            let _ = std::process::Command::new("wg-quick")
-                .args(["down", &runtime_conf])
-                .output();
-            let _ = std::fs::remove_file(&runtime_conf);
+        if let Some(mut rt) = self.tunnel_runtime.take() {
+            rt.stop();
         }
-
-        // If the wt0 link still lingers (e.g. after a crash), remove it directly
-        if let Ok(out) = std::process::Command::new("ip")
-            .args(["link", "show", "dev", iface])
-            .output()
-        {
-            if out.status.success() {
-                let _ = std::process::Command::new("ip")
-                    .args(["link", "del", "dev", iface])
-                    .status();
-            }
-        }
+        cleanup_stale_interface(iface);
     }
 
     fn connect(&mut self, profile_target: Option<String>) -> Result<String> {
         let profile_id = match profile_target {
             Some(target) => {
-                if target.ends_with(".conf") || Path::new(&target).exists() {
-                    self.config.ensure_profile(&target, TunnelMode::Exclusive)
-                } else if let Some(p) = self.config.get_profile(&target) {
+                let trimmed = target.trim();
+                if trimmed.ends_with(".conf") || trimmed.ends_with(".awg") || Path::new(trimmed).exists() {
+                    self.config.ensure_profile(trimmed, TunnelMode::Exclusive)
+                } else if let Some(p) = self.config.get_profile(trimmed) {
                     p.id.clone()
+                } else if trimmed.contains("://") || trimmed.contains("[Interface]") {
+                    let imported = self.config.import_payload(trimmed, TunnelMode::Exclusive)?;
+                    let _ = self.config.save();
+                    imported.id
                 } else {
                     anyhow::bail!("Unknown profile or file path: '{}'", target);
                 }
@@ -287,44 +292,25 @@ impl DaemonState {
         let iface = wiretable_core::DEFAULT_INTERFACE;
         let raw_content = std::fs::read_to_string(conf_path)
             .with_context(|| format!("Failed to read WireGuard config at {}", conf_path))?;
-        let runtime_content = wiretable_core::build_runtime_wg_conf(&raw_content, true);
-        let runtime_conf = format!("/run/wiretable/{}.conf", iface);
-        std::fs::create_dir_all("/run/wiretable")
-            .context("Failed to create /run/wiretable runtime directory")?;
-        std::fs::write(&runtime_conf, runtime_content)
-            .with_context(|| format!("Failed to write runtime config to {}", runtime_conf))?;
 
-        // Bring up isolated interface with wg-quick (Table = off prevents wg-quick from touching system routing)
-        let wg_output = std::process::Command::new("wg-quick")
-            .args(["up", &runtime_conf])
-            .output()
-            .context("Failed to execute wg-quick")?;
-
-        if !wg_output.status.success() {
-            let err_msg = String::from_utf8_lossy(&wg_output.stderr).trim().to_string();
-            warn!("wg-quick up failed: {}", err_msg);
-            self.cleanup_stale_runtime();
-            anyhow::bail!(
-                "Failed to bring up WireGuard interface '{}': {}",
-                iface,
-                if err_msg.is_empty() { "wg-quick exited with error" } else { &err_msg }
-            );
-        }
-
-        // Verify interface is actually created
-        let iface_check = std::process::Command::new("ip")
-            .args(["link", "show", "dev", iface])
-            .output();
-        if let Ok(out) = iface_check {
-            if !out.status.success() {
+        let mut tunnel_runtime = match TunnelRuntime::start(
+            iface,
+            &raw_content,
+            self.config.tunnel_backend,
+            wiretable_core::WIRETABLE_WG_FWMARK,
+        ) {
+            Ok(rt) => rt,
+            Err(e) => {
                 self.cleanup_stale_runtime();
-                anyhow::bail!("WireGuard interface '{}' did not come up", iface);
+                return Err(e);
             }
-        }
+        };
+        let driver_kind = tunnel_runtime.driver_kind();
 
         // Initialize and enable isolated policy routing for this profile's effective mode
         let routing = RoutingManager::new(iface);
-        if let Err(e) = routing.enable(effective_mode) {
+        if let Err(e) = routing.enable_with_driver(effective_mode, driver_kind) {
+            tunnel_runtime.stop();
             self.cleanup_stale_runtime();
             return Err(e);
         }
@@ -336,6 +322,7 @@ impl DaemonState {
         match effective_mode {
             TunnelMode::Exclusive => {
                 if let Err(e) = setup_cgroup_marking("wiretable", 0x50, iface) {
+                    tunnel_runtime.stop();
                     self.cleanup_stale_runtime();
                     return Err(e);
                 }
@@ -343,6 +330,7 @@ impl DaemonState {
             }
             TunnelMode::Inclusive => {
                 if let Err(e) = setup_cgroup_marking("wiretable_bypass", 0x60, iface) {
+                    tunnel_runtime.stop();
                     self.cleanup_stale_runtime();
                     return Err(e);
                 }
@@ -354,6 +342,7 @@ impl DaemonState {
 
         self.is_connected = true;
         self.routing = Some(routing);
+        self.tunnel_runtime = Some(tunnel_runtime);
         self.active_profile_id = Some(profile_id.clone());
         self.active_effective_mode = Some(effective_mode);
         self.config.active_profile_id = Some(profile_id);
@@ -361,13 +350,16 @@ impl DaemonState {
 
         if full_system_fallback {
             Ok(format!(
-                "WireTable connected: '{}' (Full System VPN — no whitelist rules applied)",
-                profile.name
+                "WireTable connected: '{}' via {} (Full System VPN — no whitelist rules applied)",
+                profile.name,
+                driver_kind.label()
             ))
         } else {
             Ok(format!(
-                "WireTable connected: '{}' ({})",
-                profile.name, profile.mode
+                "WireTable connected: '{}' via {} ({})",
+                profile.name,
+                driver_kind.label(),
+                profile.mode
             ))
         }
     }
@@ -394,11 +386,17 @@ impl DaemonState {
             return;
         };
 
+        let driver_kind = self
+            .tunnel_runtime
+            .as_ref()
+            .map(|rt| rt.driver_kind())
+            .unwrap_or(ActiveDriverKind::SystemWgQuick);
+
         info!(
             "Active profile '{}' effective routing mode changed ({:?} -> {:?}); updating policy routing",
             profile.name, self.active_effective_mode, desired_mode
         );
-        if let Err(e) = routing.enable(desired_mode) {
+        if let Err(e) = routing.enable_with_driver(desired_mode, driver_kind) {
             warn!("Failed to update active policy routing: {}", e);
             return;
         }
@@ -561,22 +559,39 @@ async fn main() -> Result<()> {
         }
     });
 
-    // Accept client connections
+    // Accept client connections until SIGINT / Ctrl+C
     loop {
-        match listener.accept().await {
-            Ok((stream, _)) => {
-                let client_state = Arc::clone(&state);
-                tokio::spawn(async move {
-                    if let Err(e) = handle_client(stream, client_state).await {
-                        debug!("Client connection closed: {}", e);
+        tokio::select! {
+            accept_res = listener.accept() => {
+                match accept_res {
+                    Ok((stream, _)) => {
+                        let client_state = Arc::clone(&state);
+                        tokio::spawn(async move {
+                            if let Err(e) = handle_client(stream, client_state).await {
+                                debug!("Client connection closed: {}", e);
+                            }
+                        });
                     }
-                });
+                    Err(e) => {
+                        error!("Error accepting client connection: {}", e);
+                    }
+                }
             }
-            Err(e) => {
-                error!("Error accepting client connection: {}", e);
+            _ = tokio::signal::ctrl_c() => {
+                info!("Received shutdown signal; tearing down active WireTable tunnel state...");
+                let mut guard = state.lock().await;
+                if guard.is_connected {
+                    let _ = guard.disconnect();
+                } else {
+                    guard.cleanup_stale_runtime();
+                }
+                let _ = fs::remove_file(&socket_path);
+                break;
             }
         }
     }
+
+    Ok(())
 }
 
 async fn handle_client(mut stream: UnixStream, state: SharedState) -> Result<()> {
@@ -613,10 +628,50 @@ async fn handle_client(mut stream: UnixStream, state: SharedState) -> Result<()>
 
                 IpcRequest::ImportProfile { config_path, mode } => {
                     let default_mode = mode.unwrap_or(TunnelMode::Exclusive);
-                    let id = guard.config.ensure_profile(&config_path, default_mode);
-                    let _ = guard.config.save();
-                    IpcResponse::Ok {
-                        message: format!("Profile '{}' imported successfully", id),
+                    let trimmed = config_path.trim();
+                    if !Path::new(trimmed).exists()
+                        && (trimmed.contains("://") || trimmed.contains("[Interface]"))
+                    {
+                        match guard.config.import_payload(trimmed, default_mode) {
+                            Ok(imported) => {
+                                guard.config.active_profile_id = Some(imported.id.clone());
+                                let _ = guard.config.save();
+                                IpcResponse::Ok {
+                                    message: format!(
+                                        "Profile '{}' imported successfully",
+                                        imported.name
+                                    ),
+                                }
+                            }
+                            Err(e) => IpcResponse::Error {
+                                message: e.to_string(),
+                            },
+                        }
+                    } else {
+                        let id = guard.config.ensure_profile(trimmed, default_mode);
+                        let _ = guard.config.save();
+                        IpcResponse::Ok {
+                            message: format!("Profile '{}' imported successfully", id),
+                        }
+                    }
+                }
+
+                IpcRequest::ImportPayload { payload, mode } => {
+                    let default_mode = mode.unwrap_or(TunnelMode::Exclusive);
+                    match guard.config.import_payload(&payload, default_mode) {
+                        Ok(imported) => {
+                            guard.config.active_profile_id = Some(imported.id.clone());
+                            let _ = guard.config.save();
+                            IpcResponse::Ok {
+                                message: format!(
+                                    "Imported profile '{}' from clipboard",
+                                    imported.name
+                                ),
+                            }
+                        }
+                        Err(e) => IpcResponse::Error {
+                            message: e.to_string(),
+                        },
                     }
                 }
 
@@ -1016,6 +1071,20 @@ async fn handle_client(mut stream: UnixStream, state: SharedState) -> Result<()>
                     info!("Auto-connect preference updated to: {}", enabled);
                     IpcResponse::Ok {
                         message: format!("Auto-connect {}", if enabled { "enabled" } else { "disabled" }),
+                    }
+                }
+
+                IpcRequest::SetTunnelBackend { backend } => {
+                    guard.config.tunnel_backend = backend;
+                    let _ = guard.config.save();
+                    info!("Tunnel backend preference updated to: {}", backend);
+                    let suffix = if guard.is_connected {
+                        " (reconnect tunnel to switch active driver)"
+                    } else {
+                        ""
+                    };
+                    IpcResponse::Ok {
+                        message: format!("Tunnel backend set to {}{}", backend, suffix),
                     }
                 }
 

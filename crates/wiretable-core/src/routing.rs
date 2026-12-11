@@ -3,6 +3,8 @@ use std::process::Command;
 use tracing::{debug, info, warn};
 use wiretable_ipc::TunnelMode;
 
+use crate::tunnel::{query_cli_dump_stats, ActiveDriverKind};
+
 pub const DEFAULT_INTERFACE: &str = "wt0";
 pub const DEFAULT_TABLE_ID: u32 = 100;
 pub const DEFAULT_FWMARK: u32 = 0x50;
@@ -47,9 +49,18 @@ impl RoutingManager {
 
     /// Enable policy routing rules and route table based on the specified TunnelMode
     pub fn enable(&self, mode: TunnelMode) -> Result<()> {
+        self.enable_with_driver(mode, ActiveDriverKind::SystemWgQuick)
+    }
+
+    /// Enable policy routing rules and route table for a specific tunnel driver
+    pub fn enable_with_driver(&self, mode: TunnelMode, driver: ActiveDriverKind) -> Result<()> {
         info!(
-            "Configuring policy routing for interface '{}' in mode '{}' (table {}, fwmark {:#x})",
-            self.config.interface, mode, self.config.table_id, self.config.fwmark
+            "Configuring policy routing for interface '{}' in mode '{}' via '{}' (table {}, fwmark {:#x})",
+            self.config.interface,
+            mode,
+            driver.label(),
+            self.config.table_id,
+            self.config.fwmark
         );
 
         // 0. Clear any stale WireTable-owned policy rules from prior runs (never touches other VPNs)
@@ -61,15 +72,26 @@ impl RoutingManager {
         let iface_rp = format!("net.ipv4.conf.{}.rp_filter", self.config.interface);
         let _ = self.set_sysctl(&iface_rp, "2");
 
-        // 2. Mark WireTable's outer WireGuard UDP packets with our dedicated fwmark (0xca6d)
+        // 2. Mark WireTable's outer WireGuard/AmneziaWG UDP packets with our dedicated fwmark (0xca6d)
         // so they never loop into table 100 and never collide with another VPN's 0xca6c mark.
+        // (For EmbeddedAwgtun, SO_MARK is already applied directly via UAPI `fwmark=51821`.)
         let wg_fwmark_str = format!("{:#x}", self.config.wg_fwmark);
-        let wg_mark_status = Command::new("wg")
-            .args(["set", &self.config.interface, "fwmark", &wg_fwmark_str])
-            .status();
-        if let Ok(s) = wg_mark_status {
-            if !s.success() {
-                warn!("Failed to set WireGuard fwmark {} on {}", wg_fwmark_str, self.config.interface);
+        let ctl_bin = match driver {
+            ActiveDriverKind::EmbeddedAwgtun => None,
+            ActiveDriverKind::SystemAwgQuick => Some("awg"),
+            ActiveDriverKind::SystemWgQuick => Some("wg"),
+        };
+        if let Some(bin) = ctl_bin {
+            let wg_mark_status = Command::new(bin)
+                .args(["set", &self.config.interface, "fwmark", &wg_fwmark_str])
+                .status();
+            if let Ok(s) = wg_mark_status {
+                if !s.success() {
+                    warn!(
+                        "Failed to set {} fwmark {} on {}",
+                        bin, wg_fwmark_str, self.config.interface
+                    );
+                }
             }
         }
 
@@ -206,25 +228,6 @@ impl RoutingManager {
 
     /// Query statistics directly from WireGuard interface via `wg show`
     pub fn query_wg_stats(&self) -> Result<(u64, u64, Option<String>, Option<u64>)> {
-        let output = Command::new("wg")
-            .args(["show", &self.config.interface, "dump"])
-            .output();
-
-        if let Ok(out) = output {
-            if out.status.success() {
-                let text = String::from_utf8_lossy(&out.stdout);
-                for line in text.lines().skip(1) {
-                    let parts: Vec<&str> = line.split('\t').collect();
-                    if parts.len() >= 7 {
-                        let endpoint = if parts[2] != "(none)" { Some(parts[2].to_string()) } else { None };
-                        let last_handshake = parts[4].parse::<u64>().ok().filter(|&ts| ts > 0);
-                        let rx: u64 = parts[5].parse().unwrap_or(0);
-                        let tx: u64 = parts[6].parse().unwrap_or(0);
-                        return Ok((rx, tx, endpoint, last_handshake));
-                    }
-                }
-            }
-        }
-        Ok((0, 0, None, None))
+        query_cli_dump_stats("wg", &self.config.interface)
     }
 }

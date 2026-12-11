@@ -3,7 +3,7 @@ use clap::{Parser, Subcommand};
 use colored::*;
 use std::path::PathBuf;
 use wiretable_core::cgroup::{bypass_cgroup_path, run_in_cgroup, tunnel_cgroup_path};
-use wiretable_ipc::{IpcRequest, IpcResponse, TunnelMode, WireTableClient};
+use wiretable_ipc::{IpcRequest, IpcResponse, TunnelBackend, TunnelMode, WireTableClient};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -49,6 +49,12 @@ enum Commands {
         profile: Option<String>,
     },
 
+    /// Set or view tunnel data-plane backend: 'auto', 'embedded' (Rust awgtun), or 'system' (awg-quick/wg-quick)
+    Backend {
+        /// Backend to set: 'auto', 'embedded', or 'system'
+        backend: Option<String>,
+    },
+
     /// Manage split-tunneled desktop applications
     App {
         #[command(subcommand)]
@@ -87,9 +93,9 @@ enum Commands {
 enum ProfileCommands {
     /// List all configured WireGuard profiles
     List,
-    /// Import a WireGuard .conf file
+    /// Import a WireGuard / AmneziaWG .conf file, raw config string, or share link
     Add {
-        /// Path to the .conf file
+        /// Path to .conf file, raw [Interface]/[Peer] config text, or vpn:// / awg:// link
         path: String,
         /// Initial routing mode: 'full', 'exclusive' (default), or 'inclusive'
         #[arg(short, long, default_value = "exclusive")]
@@ -215,6 +221,15 @@ async fn main() -> Result<()> {
             if let Some(iface) = &status.interface {
                 println!("  Interface:        {}", iface.cyan());
             }
+            if let Some(driver) = &status.active_driver {
+                println!(
+                    "  Tunnel Driver:    {} (backend: {})",
+                    driver.cyan().bold(),
+                    status.tunnel_backend
+                );
+            } else {
+                println!("  Tunnel Backend:   {}", status.tunnel_backend.to_string().dimmed());
+            }
             if let Some(vpn_ip) = &status.vpn_ip {
                 println!("  Assigned VPN IP:  {}", vpn_ip.green());
             }
@@ -307,7 +322,13 @@ async fn main() -> Result<()> {
             ProfileCommands::Add { path, mode } => {
                 let parsed_mode = parse_mode(&mode)?;
                 let mut client = connect_client().await?;
-                let msg = client.import_profile(path, Some(parsed_mode)).await?;
+                let msg = if !std::path::Path::new(path.trim()).exists()
+                    && (path.contains("://") || path.contains("[Interface]"))
+                {
+                    client.import_payload(path, Some(parsed_mode)).await?
+                } else {
+                    client.import_profile(path, Some(parsed_mode)).await?
+                };
                 println!("{} {}", "✔".green(), msg);
             }
             ProfileCommands::Use { name } => {
@@ -334,6 +355,24 @@ async fn main() -> Result<()> {
                     println!("Profile '{}' mode: {}", p.name.cyan(), p.mode.to_string().magenta().bold());
                 } else {
                     println!("No active profile configured.");
+                }
+            }
+        }
+
+        Commands::Backend { backend } => {
+            let mut client = connect_client().await?;
+            if let Some(b) = backend {
+                let parsed_backend = parse_backend(&b)?;
+                let msg = client.set_tunnel_backend(parsed_backend).await?;
+                println!("{} {}", "✔".green(), msg);
+            } else {
+                let status = client.get_status().await?;
+                println!(
+                    "Tunnel backend: {}",
+                    status.tunnel_backend.to_string().cyan().bold()
+                );
+                if let Some(drv) = &status.active_driver {
+                    println!("Active driver:  {}", drv.green().bold());
                 }
             }
         }
@@ -478,6 +517,18 @@ fn parse_mode(s: &str) -> Result<TunnelMode> {
         "exclusive" | "whitelist" | "select" | "split" => Ok(TunnelMode::Exclusive),
         "inclusive" | "blacklist" | "bypass" => Ok(TunnelMode::Inclusive),
         _ => anyhow::bail!("Invalid mode '{}'. Options: 'exclusive' (whitelist), 'inclusive' (blacklist)", s),
+    }
+}
+
+fn parse_backend(s: &str) -> Result<TunnelBackend> {
+    match s.to_lowercase().as_str() {
+        "auto" | "hybrid" => Ok(TunnelBackend::Auto),
+        "embedded" | "rust" | "awgtun" | "builtin" => Ok(TunnelBackend::Embedded),
+        "system" | "cli" | "awg-quick" | "wg-quick" | "kernel" => Ok(TunnelBackend::System),
+        _ => anyhow::bail!(
+            "Invalid backend '{}'. Options: 'auto', 'embedded' (built-in Rust awgtun), 'system' (awg-quick / wg-quick)",
+            s
+        ),
     }
 }
 

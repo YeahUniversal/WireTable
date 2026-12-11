@@ -11,4 +11,4 @@ Keywords=wireguard;vpn;split-tunnel;routing;cgroup;firewall;
 StartupNotify=true
 StartupWMClass=WireTable
 X-AppImage-Name=WireTable
-X-AppImage-Version=1.0.0
+X-AppImage-Version=1.1.0

@@ -9,14 +9,15 @@ use crate::system::{
     sync_daemon_binary_async,
 };
 use crate::theme::{
-    card_frame, icon_text_button, render_pill, section_header, subtle_frame, ACCENT_PRIMARY,
-    ACCENT_PRIMARY_HOVER, BG_BUTTON_SEC, BG_BUTTON_SEC_HOVER, BG_CARD_SELECTED, BG_SUBTLE,
-    BG_SUBTLE_HOVER, BORDER_ACTIVE, BORDER_HOVER, BORDER_SUBTLE, STATUS_CONNECTED,
+    card_frame, icon_text_button, render_pill, section_header, subtle_frame, ACCENT_CYAN,
+    ACCENT_PRIMARY, ACCENT_PRIMARY_HOVER, BG_BUTTON_SEC, BG_BUTTON_SEC_HOVER, BG_CARD_SELECTED,
+    BG_SUBTLE, BG_SUBTLE_HOVER, BORDER_ACTIVE, BORDER_HOVER, BORDER_SUBTLE, STATUS_CONNECTED,
     STATUS_CONNECTED_BG, STATUS_CONNECTED_HOVER, STATUS_DISCONNECTED, STATUS_DISCONNECTED_BG,
     STATUS_DISCONNECTED_BORDER, STATUS_WARNING, STATUS_WARNING_BG, TEXT_MUTED, TEXT_PRIMARY,
     TEXT_SECONDARY,
 };
 use crate::types::GuiCommand;
+use wiretable_ipc::TunnelBackend;
 use crate::updater::{
     check_for_updates_async, open_gear_lever, open_url_in_browser, perform_one_click_update,
     restart_application, InstallFormat, UpdateState, GITHUB_REPO, RELEASES_HTML_URL,
@@ -82,6 +83,141 @@ impl WireTableApp {
                 .color(TEXT_SECONDARY)
                 .size(11.5),
             );
+        });
+
+        ui.add_space(10.0);
+
+        // 1b. Hybrid Tunnel Data-Plane Backend Selector (Embedded Rust awgtun + System awg-quick/wg-quick)
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                section_header(
+                    ui,
+                    Icon::Shield,
+                    ACCENT_PRIMARY,
+                    "TUNNEL DATA-PLANE ENGINE (WIREGUARD & AMNEZIAWG)",
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !self.daemon_online {
+                        render_pill(
+                            ui,
+                            "Requires Daemon",
+                            STATUS_WARNING_BG,
+                            STATUS_WARNING,
+                        );
+                    } else if let Some(drv) = &self.status.active_driver {
+                        render_pill(
+                            ui,
+                            &format!("Active: {}", drv),
+                            STATUS_CONNECTED_BG,
+                            STATUS_CONNECTED,
+                        );
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
+            ui.label(
+                RichText::new(
+                    "Choose how wiretabled brings up WireGuard and AmneziaWG (1.0 / 1.5 / 2.0 / 3.0 / 3.1) interfaces:",
+                )
+                .color(TEXT_SECONDARY)
+                .size(11.5),
+            );
+            ui.add_space(8.0);
+
+            let backends = [
+                (
+                    TunnelBackend::Auto,
+                    "Auto (Hybrid)",
+                    "Kernel wg-quick for standard WireGuard; built-in pure-Rust awgtun (or amneziawg.ko if loaded) for AmneziaWG.",
+                ),
+                (
+                    TunnelBackend::Embedded,
+                    "Embedded Rust (awgtun)",
+                    "Always run the built-in multi-queue Rust TUN engine with zero external binaries required.",
+                ),
+                (
+                    TunnelBackend::System,
+                    "System CLI (awg-quick / wg-quick)",
+                    "Always invoke host-installed awg-quick / awg (or wg-quick / wg) tools.",
+                ),
+            ];
+
+            for (backend_val, title, desc) in backends {
+                let is_active = self.status.tunnel_backend == backend_val;
+                let mut prepared = egui::Frame::new()
+                    .fill(if is_active {
+                        BG_CARD_SELECTED
+                    } else {
+                        BG_SUBTLE
+                    })
+                    .stroke(if is_active {
+                        Stroke::new(1.5, BORDER_ACTIVE)
+                    } else {
+                        Stroke::new(1.0, BORDER_SUBTLE)
+                    })
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .begin(ui);
+
+                prepared
+                    .content_ui
+                    .set_width((ui.available_width() - 24.0).max(100.0));
+                crate::theme::split_row_centered(
+                    &mut prepared.content_ui,
+                    20.0,
+                    |ui| {
+                        ui.label(
+                            RichText::new(title)
+                                .color(if !self.daemon_online {
+                                    TEXT_MUTED
+                                } else if is_active {
+                                    Color32::WHITE
+                                } else {
+                                    ACCENT_CYAN
+                                })
+                                .strong()
+                                .size(12.5),
+                        );
+                    },
+                    |ui| {
+                        if is_active {
+                            render_pill(ui, "SELECTED", STATUS_CONNECTED_BG, STATUS_CONNECTED);
+                        }
+                    },
+                );
+                prepared.content_ui.add_space(3.0);
+                prepared.content_ui.add(
+                    egui::Label::new(RichText::new(desc).color(TEXT_SECONDARY).size(11.0)).wrap(),
+                );
+
+                let approx = prepared.content_ui.min_rect().expand2(Vec2::new(12.0, 8.0));
+                if self.daemon_online && ui.rect_contains_pointer(approx) && !is_active {
+                    prepared.frame.fill = BG_SUBTLE_HOVER;
+                    prepared.frame.stroke = Stroke::new(1.0, BORDER_HOVER);
+                }
+                let resp = prepared.end(ui);
+
+                let sense = if self.daemon_online {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                };
+                let interact = ui.interact(
+                    resp.rect,
+                    ui.make_persistent_id(("settings_backend", title)),
+                    sense,
+                );
+                if self.daemon_online && interact.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if self.daemon_online && interact.clicked() && !is_active {
+                    let _ = self.cmd_tx.send(GuiCommand::SetTunnelBackend(backend_val));
+                    self.status.tunnel_backend = backend_val;
+                }
+                ui.add_space(5.0);
+            }
         });
 
         ui.add_space(10.0);

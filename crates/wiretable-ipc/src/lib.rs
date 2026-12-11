@@ -47,6 +47,30 @@ impl std::fmt::Display for TunnelMode {
     }
 }
 
+/// Tunnel data-plane backend preference for WireGuard and AmneziaWG (v1.0–v3.1) connections
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TunnelBackend {
+    /// Automatic: uses kernel module (`wg-quick` for WG, `amneziawg.ko` + `awg-quick` if loaded for AWG),
+    /// otherwise runs the built-in pure-Rust `awgtun` userspace TUN engine with zero external dependencies.
+    #[default]
+    Auto,
+    /// Built-in pure-Rust userspace TUN engine (`awgtun`) for all profiles (supports WG + AWG 1.0–3.1).
+    Embedded,
+    /// System CLI tools (`awg-quick`/`awg` for AmneziaWG, `wg-quick`/`wg` for standard WireGuard).
+    System,
+}
+
+impl std::fmt::Display for TunnelBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Auto => write!(f, "auto"),
+            Self::Embedded => write!(f, "embedded (built-in Rust awgtun)"),
+            Self::System => write!(f, "system (awg-quick / wg-quick)"),
+        }
+    }
+}
+
 /// Split-tunneling rules for a specific profile
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SplitRules {
@@ -118,6 +142,10 @@ pub struct TunnelStatus {
     pub log_level: String,
     #[serde(default)]
     pub daemon_version: String,
+    #[serde(default)]
+    pub tunnel_backend: TunnelBackend,
+    #[serde(default)]
+    pub active_driver: Option<String>,
 }
 
 /// Request sent from Client (CLI / GUI) to Daemon
@@ -129,6 +157,12 @@ pub enum IpcRequest {
     Disconnect,
     ListProfiles,
     ImportProfile { config_path: String, mode: Option<TunnelMode> },
+    #[serde(alias = "ImportVpnUri")]
+    ImportPayload {
+        #[serde(alias = "uri")]
+        payload: String,
+        mode: Option<TunnelMode>,
+    },
     DuplicateProfile { id_or_name: String },
     RenameProfile { id_or_name: String, new_name: String },
     DeleteProfile { id_or_name: String },
@@ -145,6 +179,7 @@ pub enum IpcRequest {
     GetLogs { limit: Option<usize>, min_level: Option<String> },
     SetLogLevel { level: String },
     SetAutoConnect { enabled: bool },
+    SetTunnelBackend { backend: TunnelBackend },
     GetConfigContent { profile_id: String },
     SaveConfigContent { profile_id: String, content: String },
 }
@@ -249,6 +284,26 @@ impl WireTableClient {
             IpcResponse::Error { message } => Err(IpcError::Daemon(message)),
             _ => Err(IpcError::Protocol("Unexpected response variant".into())),
         }
+    }
+
+    pub async fn import_payload(
+        &mut self,
+        payload: String,
+        mode: Option<TunnelMode>,
+    ) -> Result<String, IpcError> {
+        match self.send(&IpcRequest::ImportPayload { payload, mode }).await? {
+            IpcResponse::Ok { message } => Ok(message),
+            IpcResponse::Error { message } => Err(IpcError::Daemon(message)),
+            _ => Err(IpcError::Protocol("Unexpected response variant".into())),
+        }
+    }
+
+    pub async fn import_vpn_uri(
+        &mut self,
+        uri: String,
+        mode: Option<TunnelMode>,
+    ) -> Result<String, IpcError> {
+        self.import_payload(uri, mode).await
     }
 
     pub async fn duplicate_profile(&mut self, id_or_name: String) -> Result<String, IpcError> {
@@ -401,6 +456,14 @@ impl WireTableClient {
 
     pub async fn set_auto_connect(&mut self, enabled: bool) -> Result<String, IpcError> {
         match self.send(&IpcRequest::SetAutoConnect { enabled }).await? {
+            IpcResponse::Ok { message } => Ok(message),
+            IpcResponse::Error { message } => Err(IpcError::Daemon(message)),
+            _ => Err(IpcError::Protocol("Unexpected response variant".into())),
+        }
+    }
+
+    pub async fn set_tunnel_backend(&mut self, backend: TunnelBackend) -> Result<String, IpcError> {
+        match self.send(&IpcRequest::SetTunnelBackend { backend }).await? {
             IpcResponse::Ok { message } => Ok(message),
             IpcResponse::Error { message } => Err(IpcError::Daemon(message)),
             _ => Err(IpcError::Protocol("Unexpected response variant".into())),

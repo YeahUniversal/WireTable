@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use wiretable_core::desktop::DesktopApp;
-use wiretable_ipc::{LogEntry, TunnelMode, TunnelStatus};
+use wiretable_ipc::{LogEntry, TunnelBackend, TunnelMode, TunnelStatus};
 
 use crate::updater::UpdateState;
 
@@ -37,6 +37,7 @@ pub enum GuiCommand {
     Disconnect,
     SelectProfile(String),
     ImportProfile(String, Option<TunnelMode>),
+    ImportPayload(String, Option<TunnelMode>),
     DuplicateProfile(String),
     RenameProfile(String, String),
     DeleteProfile(String),
@@ -52,6 +53,7 @@ pub enum GuiCommand {
     FetchLogs(Option<String>),
     SetLogLevel(String),
     SetAutoConnect(bool),
+    SetTunnelBackend(TunnelBackend),
     GetConfigContent(String),
     SaveConfigContent(String, String),
 }

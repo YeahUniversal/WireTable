@@ -26,6 +26,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+  <release version="1.1.0-beta.1" date="2026-12-11" type="development">
+      <description>
+        <p>1.1.0. Beta AWG 1-3 support and some UI changes.</p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-11-26">
       <description>
         <p>Initial public v1.0.0 release of WireTable for Linux.</p>

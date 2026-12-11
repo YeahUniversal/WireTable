@@ -106,7 +106,7 @@ impl WireTableApp {
                 let inner_w = ui.available_width();
                 ui.set_max_width(inner_w);
 
-                // 1. Primary Action: Import WireGuard Config Button
+                // 1. Primary Action: Import WireGuard / AmneziaWG Config Button + vpn:// Link Button
                 let import_btn = icon_text_button(
                     ui,
                     "sidebar_import",
@@ -122,7 +122,7 @@ impl WireTableApp {
 
                 if import_btn.clicked() {
                     if let Some(file) = rfd::FileDialog::new()
-                        .add_filter("WireGuard Config", &["conf"])
+                        .add_filter("WireGuard / AmneziaWG Config", &["conf", "awg"])
                         .pick_file()
                     {
                         let path_str = file.to_string_lossy().to_string();
@@ -131,6 +131,28 @@ impl WireTableApp {
                             Some(TunnelMode::Exclusive),
                         ));
                     }
+                }
+
+                ui.add_space(5.0);
+
+                if icon_text_button(
+                    ui,
+                    "sidebar_import_clipboard",
+                    Icon::Copy,
+                    "Import from Clipboard",
+                    BG_BUTTON_SEC,
+                    BG_CARD_HOVER,
+                    TEXT_PRIMARY,
+                    Some(BORDER_SUBTLE),
+                    Vec2::new(inner_w, 27.0),
+                    true,
+                )
+                .on_hover_text(
+                    "Import raw WireGuard / AmneziaWG config text or vpn:// link straight from clipboard",
+                )
+                .clicked()
+                {
+                    self.trigger_import_from_clipboard(ctx);
                 }
 
                 ui.add_space(8.0);
